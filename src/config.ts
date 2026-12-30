@@ -35,6 +35,14 @@ export function resolveMentionPatterns(cfg: OpenClawConfig, agentId?: string): s
 
 export const DEFAULT_ACCOUNT_ID = "default";
 
+export type ResolvedGroupSlashCommandMode = "on" | "off" | "admin-only";
+
+/** 将群聊斜杠命令配置转换为面向命令的 on/off/admin-only 模式。 */
+export function resolveGroupSlashCommandMode(value: unknown): ResolvedGroupSlashCommandMode {
+  if (value === "admin-only") return "admin-only";
+  return value === true ? "off" : "on";
+}
+
 // 内联 evaluateMatchedGroupAccessForPolicy（openclaw dist 尚未导出，本地实现）
 
 type MatchedGroupAccessReason = "allowed" | "disabled" | "missing_match_input" | "empty_allowlist" | "not_allowlisted";

@@ -62,6 +62,20 @@ export interface GroupConfig {
   historyLimit?: number;
 }
 
+/** 群聊斜杠命令识别模式。false=开启，true=按普通文本处理。 */
+export type GroupSlashCommandMode = boolean | 'admin-only';
+
+/** 账户级群聊行为开关。 */
+export interface QQBotGroupBehaviorConfig {
+  /**
+   * 群聊斜杠命令处理方式：
+   * - false / 未配置：正常识别命令
+   * - true：作为普通文本交给模型
+   * - admin-only：仅明确授权的管理员 OpenID 可以执行命令
+   */
+  slashCommandsAsText?: GroupSlashCommandMode;
+}
+
 /** 消息接收传输方式 */
 export type TransportMode = "websocket" | "webhook";
 
@@ -95,10 +109,14 @@ export interface QQBotAccountConfig {
   groupAllowFrom?: string[];
   /** 群配置映射（按 groupOpenid 索引，"*" 为默认） */
   groups?: Record<string, GroupConfig>;
+  /** 账户级群聊行为开关 */
+  group?: QQBotGroupBehaviorConfig;
   /** 系统提示词，会添加在用户消息前面 */
   systemPrompt?: string;
   /** 是否支持 markdown 消息（默认 true，设为 false 可禁用） */
   markdownSupport?: boolean;
+  /** 群聊自动回复是否自动 @ 消息发送者（默认 true） */
+  autoMention?: boolean;
   /**
    * @deprecated 请使用 audioFormatPolicy.uploadDirectFormats
    * 可直接上传的音频格式（不转换为 SILK），向后兼容
@@ -545,5 +563,4 @@ export interface StreamMessageRequest {
   /** 同一条流式会话内的发送索引，从 0 开始，每次发送前递增；新流式会话重新从 0 开始 */
   index: number;
 }
-
 

@@ -17,6 +17,8 @@ import { botClearStorage } from './bot-clear-storage.js';
 import { botLogs } from './bot-logs.js';
 import { botApprove } from './bot-approve.js';
 import { botGroupAlways } from './bot-group-always.js';
+import { botGroupAt } from './bot-group-at.js';
+import { botGroupCommands } from './bot-group-commands.js';
 import { botPairing } from './bot-pairing.js';
 
 export interface CommandBuildOptions {
@@ -42,6 +44,8 @@ export function buildCommandList(account: ResolvedQQBotAccount, opts: CommandBui
     botClearStorage(account),
     botApprove(account, opts.getRuntime),
     botGroupAlways(account, opts.getRuntime),
+    botGroupAt(account, opts.getRuntime),
+    botGroupCommands(account, opts.getRuntime),
     botPairing(),
   );
 

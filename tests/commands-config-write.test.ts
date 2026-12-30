@@ -10,6 +10,8 @@ import type { ResolvedQQBotAccount } from '../src/types.js';
 import { _resetAdaptersCache, getAdapters, persistAuthConfig } from '../src/adapter/resolve.js';
 import { botStreaming } from '../src/commands/bot-streaming.js';
 import { botGroupAlways } from '../src/commands/bot-group-always.js';
+import { botGroupAt } from '../src/commands/bot-group-at.js';
+import { botGroupCommands } from '../src/commands/bot-group-commands.js';
 import { botApprove } from '../src/commands/bot-approve.js';
 import { handleConfigUpdate } from '../src/gateway/event-handlers.js';
 import { readLiveAccountConfig } from '../src/commands/config-util.js';
@@ -89,6 +91,31 @@ test('bot-group-always：只读账户快照下写入不抛错，且状态读取�
 
   const statusReply = await runCommand(command, []);
   assert.match(statusReply, /自主判断何时发言/);
+});
+
+test('bot-group-at：读取宿主最新设置，写入后替换只读账户快照', async () => {
+  const { runtime, getConfig } = createRuntime({ channels: { qqbot: { autoMention: true } } });
+  const account = frozenAccount('default', { autoMention: false });
+  const command = botGroupAt(account, () => runtime);
+
+  assert.match(await runCommand(command, []), /已开启/);
+  assert.match(await runCommand(command, ['off']), /群聊自动 @ 已关闭/);
+  assert.deepEqual((getConfig().channels as ConfigRecord).qqbot, { autoMention: false });
+  assert.equal(account.config.autoMention, false);
+});
+
+test('bot-group-commands：按宿主状态更新模式并保留其他群配置', async () => {
+  const { runtime, getConfig } = createRuntime({
+    channels: { qqbot: { group: { slashCommandsAsText: true, other: 'keep' } } },
+  });
+  const account = frozenAccount('default', { group: { slashCommandsAsText: 'admin-only' } });
+  const command = botGroupCommands(account, () => runtime);
+
+  assert.match(await runCommand(command, []), /已关闭/);
+  assert.match(await runCommand(command, ['admin-only']), /已设置为 \*\*admin-only\*\*/);
+  const expectedGroup = { slashCommandsAsText: 'admin-only', other: 'keep' };
+  assert.deepEqual((getConfig().channels as ConfigRecord).qqbot, { group: expectedGroup });
+  assert.deepEqual(account.config.group, expectedGroup);
 });
 
 test('bot-streaming：未配置 streaming 时状态显示未启用，与 shouldUseStreaming 默认关闭一致', async () => {

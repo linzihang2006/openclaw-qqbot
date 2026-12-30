@@ -14,6 +14,7 @@ import {
   type RefEntry,
   type StreamSession,
   type GatewayDisconnect,
+  type InlineKeyboard,
 } from '@tencent-connect/qqbot-nodejs';
 import os from 'node:os';
 import type { PluginRuntime } from 'openclaw/plugin-sdk';
@@ -38,6 +39,7 @@ export interface SendOptions {
   /** 被动回复的 msg_id；null 表示明确不带，网关不再自动补 */
   msgId?: string | null;
   text?: string;
+  messageReference?: string;
 }
 
 // ── 超时常量 ──
@@ -176,8 +178,21 @@ export class QQBotGateway {
   }
 
   async sendText(target: ReplyTarget, text: string, opts?: SendOptions): Promise<MessageResponse> {
+    const resolvedTarget = this.withMsgId(target, opts);
+    if (opts?.messageReference) {
+      return withTimeout(
+        this.bot.send({
+          target: resolvedTarget,
+          ...(this.account.markdownSupport
+            ? { markdown: { content: text } }
+            : { content: text }),
+          messageReference: { message_id: opts.messageReference },
+        }),
+        this.textTimeout, 'sendText',
+      );
+    }
     return withTimeout(
-      this.bot.sendText(this.withMsgId(target, opts), text),
+      this.bot.sendText(resolvedTarget, text),
       this.textTimeout, 'sendText',
     );
   }
@@ -198,6 +213,28 @@ export class QQBotGateway {
   /** 撤回机器人自己发过的消息 */
   async recallMessage(target: ReplyTarget, messageId: string): Promise<void> {
     await withTimeout(this.bot.recallMessage(target, messageId), this.textTimeout, 'recallMessage');
+  }
+
+  async sendButtonCard(
+    target: ReplyTarget,
+    content: string,
+    keyboard: InlineKeyboard,
+    opts?: SendOptions,
+  ): Promise<MessageResponse> {
+    const resolvedTarget = this.withMsgId(target, opts);
+    return withTimeout(
+      this.bot.send({
+        target: resolvedTarget,
+        ...(this.account.markdownSupport
+          ? { markdown: { content } }
+          : { content }),
+        keyboard,
+        ...(opts?.messageReference
+          ? { messageReference: { message_id: opts.messageReference } }
+          : {}),
+      }),
+      this.textTimeout, 'sendButtonCard',
+    );
   }
 
   async sendMedia(
@@ -312,6 +349,14 @@ export class QQBotGateway {
     this.bot.sendTextWithKeyboard = async (target, text, keyboard) => {
       const result = await origSendTextWithKeyboard(target, text, keyboard);
       storeEntry(result, text, target);
+      return result;
+    };
+
+    // send（Markdown 引用、按钮卡片等通用消息）
+    const origSend = this.bot.send.bind(this.bot);
+    this.bot.send = async (opts) => {
+      const result = await origSend(opts);
+      storeEntry(result, opts.content ?? opts.markdown?.content ?? '', opts.target);
       return result;
     };
 

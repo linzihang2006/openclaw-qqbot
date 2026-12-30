@@ -113,6 +113,7 @@ export function buildCtxPayload(params: CtxPayloadParams): any {
     extra: {
       ...(isSlashCommand ? { CommandSource: 'text' } : {}),
       ...(groupId ? { QQGroupOpenid: groupId } : {}),
+      ...(envelope.msgIdx ? { QQMessageRefIndex: envelope.msgIdx } : {}),
       ...(mediaPaths.length
         ? {
             MediaPaths: mediaPaths,

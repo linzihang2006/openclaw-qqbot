@@ -62,6 +62,8 @@ export async function sendText(params: {
   accountId?: string;
   /** 被动回复的 msg_id；null 表示明确不带 */
   replyToId?: string | null;
+  /** 本机消息引用 ID（用于 QQ 原生引用框）；由 dispatch 层按需消费 */
+  messageReference?: string;
   account: ResolvedQQBotAccount;
 }): Promise<SendResult> {
   const gw = getOrCreateGateway(params.account);
@@ -72,7 +74,38 @@ export async function sendText(params: {
       scope: target.scope,
       targetId: target.targetId,
       replyToId: params.replyToId,
-      send: (msgId) => gw.sendText(target, params.text, { msgId }),
+      send: (msgId) => gw.sendText(target, params.text, {
+        msgId,
+        messageReference: params.messageReference,
+      }),
+    });
+    return { messageId: sent.id };
+  } catch (err) {
+    return describeSendError(err);
+  }
+}
+
+/** 发送结构化 Markdown 按钮卡片（本地扩展）。 */
+export async function sendButtonCard(params: {
+  to: string;
+  content: string;
+  keyboard: SdkInlineKeyboard;
+  replyToId?: string | null;
+  messageReference?: string;
+  account: ResolvedQQBotAccount;
+}): Promise<SendResult> {
+  const gw = getOrCreateGateway(params.account);
+  const target = parseTarget(params.to);
+  try {
+    const sent = await sendWithMsgIdFallback({
+      accountId: params.account.accountId,
+      scope: target.scope,
+      targetId: target.targetId,
+      replyToId: params.replyToId,
+      send: (msgId) => gw.sendButtonCard(target, params.content, params.keyboard, {
+        msgId,
+        messageReference: params.messageReference,
+      }),
     });
     return { messageId: sent.id };
   } catch (err) {

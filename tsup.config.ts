@@ -38,7 +38,7 @@ export default defineConfig({
     {
       name: 'fix-qrcode-terminal',
       setup(build) {
-        build.onLoad({ filter: /qrcode-terminal\/lib\/main\.js$/ }, async (args) => {
+        build.onLoad({ filter: /qrcode-terminal[\\/]lib[\\/]main\.js$/ }, async (args) => {
           const fs = await import('node:fs');
           let source = fs.readFileSync(args.path, 'utf8');
           source = source.replace(/\\033/g, '\\x1b');

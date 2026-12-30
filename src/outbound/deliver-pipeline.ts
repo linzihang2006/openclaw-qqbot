@@ -21,6 +21,30 @@ import { formatLogTextPreview } from '../utils/log-text-preview.js';
 import { isPathInAllowedRoots } from './local-file-router.js';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { parseButtonCardPayload, type ButtonCardPayload } from './button-card.js';
+
+// ── 内部占位符过滤 ──
+// 框架 replay 层会把「纯 reasoning 收尾」的轮次替换成内部占位符字面量，
+// 再连同 autoMention 前缀灌进出站 payload。这类文本绝不该出现在群里。
+const INTERNAL_PLACEHOLDER_PATTERNS: RegExp[] = [
+  /\[\s*assistant reasoning omitted\s*\]/gi,
+  /\[\s*no output\s*\]/gi,
+  /\(no output\)/gi,
+];
+
+/**
+ * 判断出站文本是否只由内部占位符（含 @ 前缀、空白、Markdown 标点）构成。
+ * 真实回复即使碰巧提到方括号内容也不会被判为空，因为剥离后仍有可见正文。
+ */
+export function isInternalPlaceholder(text: string): boolean {
+  let s = text;
+  for (const p of INTERNAL_PLACEHOLDER_PATTERNS) s = s.replace(p, '');
+  // 去掉 @ 成员/@ 全体标签、引用块、空白与孤立标点
+  s = s.replace(/<qqbot-at-[a-z-]+\b[^>]*\/?>(?:\s*<\/?\w+[^>]*>)?/gi, '');
+  s = s.replace(/<[^>]{0,120}>/g, '');
+  s = s.replace(/[\s\u3000.,;:!?、。，；：！？~\-—*_>#"'`|]+/g, '');
+  return s.length === 0;
+}
 
 // ── 类型 ──
 
@@ -58,6 +82,8 @@ export interface DeliverContext {
   sendTextWithButtons?: (to: string, text: string, keyboard: InlineKeyboard) => Promise<SendResult>;
   /** 向宿主登记一条已发出的提问消息 */
   registerQuestionDelivery?: (questionId: string, messageId: string) => Promise<void>;
+  /** 发送结构化 Markdown 按钮卡片 */
+  sendButtonCard?: (to: string, card: ButtonCardPayload) => Promise<SendResult>;
   /** 发送媒体 */
   sendMedia: (to: string, source: string, opts?: { text?: string; mediaKind?: MediaKind }) => Promise<SendResult>;
   /** TTS 文字转语音（返回本地音频路径，失败返回 null） */
@@ -109,7 +135,35 @@ export async function deliverReply(
   _info: DeliverInfo | undefined,
   ctx: DeliverContext,
 ): Promise<DeliverOutcome | void> {
-  const text = payload.text?.trim() ?? '';
+  const rawText = payload.text?.trim() ?? '';
+
+  // ── Layer 0: 内部占位符拦截（无媒体的纯文本轮才检查）──
+  const mediaPresent = resolveMediaUrls(payload).length > 0;
+  if (!mediaPresent && rawText && isInternalPlaceholder(rawText)) {
+    ctx.log?.warn(
+      `[placeholder-guard] suppressed outbound reply: ${JSON.stringify(rawText.slice(0, 160))}`,
+    );
+    return;
+  }
+  try {
+    const card = parseButtonCardPayload(rawText);
+    if (card) {
+      if (!ctx.sendButtonCard) {
+        throw new Error('button_card sender is unavailable');
+      }
+      const result = await ctx.sendButtonCard(ctx.qualifiedTarget, card);
+      if (result.error) throw new Error(result.error);
+      return;
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    ctx.log?.error(`[button_card] ${message}`);
+    const result = await ctx.sendText(ctx.qualifiedTarget, `Button card failed: ${message}`);
+    if (result.error) ctx.log?.error(`[button_card] failed to send error: ${result.error}`);
+    return;
+  }
+
+  const text = rawText;
   const mediaUrls = resolveMediaUrls(payload);
   const hasMedia = mediaUrls.length > 0;
 

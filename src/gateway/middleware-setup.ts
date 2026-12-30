@@ -21,7 +21,7 @@ import {
 } from '@tencent-connect/qqbot-nodejs';
 import type { ResolvedQQBotAccount } from '../types.js';
 import { buildCommandList } from '../commands/index.js';
-import { attachmentProcessor } from '../middleware/attachment.js';
+import { attachmentPrefetch, attachmentProcessor } from '../middleware/attachment.js';
 import { assembleBody } from '../dispatch/body-assembler.js';
 import { getPersistedRefIndexStore } from '../features/ref-index-store.js';
 import { createPolicyInjector } from '../middleware/policy-injector.js';
@@ -29,6 +29,7 @@ import { getHistoryStore, historyGroupKey } from '../features/history-store.js';
 import { dynamicAccessControl } from '../middleware/access-control.js';
 import { stripMentionText } from '../utils/mention.js';
 import { getAdapters, type RuntimeAdapters } from '../adapter/resolve.js';
+import { createGroupSlashPolicy } from '../middleware/group-slash-policy.js';
 
 export interface MiddlewareSetupOptions {
   /** 获取 runtime */
@@ -125,6 +126,10 @@ export function setupMiddlewares(bot: QQBot, account: ResolvedQQBotAccount, opts
     getRuntime: opts.getRuntime,
   }));
 
+  // 5.5 附件预下载 — 放在群聊门禁之前：没被 @ 的消息也先把图片/文件/语音落盘
+  //     （下载结果按 URL 缓存，后面 attachmentProcessor 直接命中，不重复拉取）
+  bot.use(attachmentPrefetch());
+
   // 6. 群聊 @bot 门控（从 ctx.state.policy.group 读取动态配置）
   bot.use(mentionGate());
   // 7. 内容清洗（去 @marker、表情标签、多余空白）
@@ -137,7 +142,10 @@ export function setupMiddlewares(bot: QQBot, account: ResolvedQQBotAccount, opts
   // 8. 三层限流（sender / group / global）
   bot.use(rateLimiter());
 
-  // 9. 斜杠命令（在并发锁之前，命令匹配后直接 reply + stop，不排队）
+  // 9. 群聊斜杠策略（可关闭命令，或只允许明确授权的管理员 OpenID）
+  bot.use(createGroupSlashPolicy(account, opts.getRuntime));
+
+  // 10. 斜杠命令（在并发锁之前，命令匹配后直接 reply + stop，不排队）
   //    依赖：ctx.state.policy（policyInjector, #3）、ctx.message.*（原始消息）
   //    注意：/stop 是框架级命令，不在 qqbot 命令列表中；宿主排队时由宿主直接受理，
   //    插件用并发锁时由下面的 urgentPredicate 放行
@@ -164,10 +172,10 @@ export function setupMiddlewares(bot: QQBot, account: ResolvedQQBotAccount, opts
     bot.use(processingDeadline(account.processingTimeoutMs));
   }
 
-  // 11. C2C 输入状态指示器
+  // 12. C2C 输入状态指示器
   bot.use(typingIndicator());
 
-  // 12. 引用消息解析（默认优先 msg_elements 获取文件名等丰富信息）
+  // 13. 引用消息解析（默认优先 msg_elements 获取文件名等丰富信息）
   bot.use(quoteRef({
     store: getPersistedRefIndexStore(account.accountId),
   }));
@@ -175,7 +183,7 @@ export function setupMiddlewares(bot: QQBot, account: ResolvedQQBotAccount, opts
   // 13. 附件处理（语音 STT 转录 + 图片/文件下载，含被引用消息的附件）
   bot.use(attachmentProcessor({ getRuntime: opts.getRuntime }));
 
-  // 14. 上下文组装（构建框架规约的 body）
+  // 15. 上下文组装（构建框架规约的 body）
   bot.use(envelopeFormatter({
     format: (ctx) => {
       const assembled = assembleBody(ctx, ctx.message as never, account, opts.getRuntime);

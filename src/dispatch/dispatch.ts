@@ -11,7 +11,7 @@ import type { ResolvedQQBotAccount } from '../types.js';
 import type { PluginLogger } from '../utils/plugin-logger.js';
 import { buildEnvelope } from './envelope-builder.js';
 import { assembleBody, type AssembledBody } from './body-assembler.js';
-import { sendText, sendTextWithKeyboard, getGateway } from '../outbound/outbound-service.js';
+import { sendText, sendTextWithKeyboard, sendButtonCard, getGateway } from '../outbound/outbound-service.js';
 import { registerQuestionDelivery } from '../features/question-buttons.js';
 import { sendMedia } from '../outbound/media-send.js';
 import { deliverReply, type DeliverPayload, type DeliverInfo, type DeliverContext } from '../outbound/deliver-pipeline.js';
@@ -26,6 +26,8 @@ import {
   deliverDispatchPayload,
   type DispatchDeliverState,
 } from './dispatch-deliver.js';
+import { BUTTON_CARD_CONTENT_LIMIT } from '../outbound/button-card.js';
+import { prepareGroupReplyText } from '../outbound/group-reply.js';
 
 /**
  * 将经过中间件处理的入站消息转发给 OpenClaw AI
@@ -72,10 +74,38 @@ export async function dispatchToOpenClaw(
 
   const ttsRuntime = (runtime as any)?.tts ?? (runtime as any)?.channel?.runtimeContexts?.get?.('tts');
 
+  // QQ 原生引用仅附加到本轮第一条可见文本消息，避免分块回复出现多个引用框。
+  let pendingMessageReference = envelope.msgIdx;
+  const consumeMessageReference = (): string | undefined => {
+    const value = pendingMessageReference;
+    pendingMessageReference = undefined;
+    return value;
+  };
+  // 2.0.4 起 blockStreaming 开启，回复会被拆成多条 block；
+  // mention 同样只加在本轮第一条文本上，避免刷屏式 @。
+  let hasAutoMentioned = false;
+  const shouldAutoMention = (): boolean => {
+    if (hasAutoMentioned) return false;
+    hasAutoMentioned = true;
+    return envelope.chatScope === 'group'
+      && account.markdownSupport
+      && account.config.autoMention !== false;
+  };
+  const prepareAutomaticReply = (text: string): string =>
+    prepareGroupReplyText(text, envelope.senderId, shouldAutoMention());
+  const sendAutomaticReply = (to: string, text: string) => sendText({
+    to,
+    text: prepareAutomaticReply(text),
+    accountId: account.accountId,
+    replyToId: envelope.messageId,
+    messageReference: consumeMessageReference(),
+    account,
+  });
+
   const debounceConfig = account.config?.deliverDebounce;
   const debouncer = debounceConfig?.enabled !== false
     ? new DeliverDebouncer(debounceConfig, (targetId, mergedText) =>
-        sendText({ to: targetId, text: mergedText, accountId: account.accountId, replyToId: envelope.messageId, account }),
+        sendAutomaticReply(targetId, mergedText).then(() => {}),
       )
     : undefined;
 
@@ -86,13 +116,33 @@ export async function dispatchToOpenClaw(
     chatScope: envelope.chatScope === 'group' ? 'group' : 'direct',
     cfg,
     debouncer: debouncer?.enabled ? debouncer : undefined,
-    sendText: (to, text) => sendText({ to, text, accountId: account.accountId, replyToId: envelope.messageId, account }),
+    sendText: sendAutomaticReply,
     sendTextWithButtons: (to, text, keyboard) => sendTextWithKeyboard({
       to, text, keyboard, accountId: account.accountId, replyToId: envelope.messageId, account,
     }),
     registerQuestionDelivery: (questionId, messageId) => registerQuestionDelivery({
       accountId: account.accountId, questionId, messageId,
     }),
+    sendButtonCard: (to, card) => {
+      const content = prepareGroupReplyText(
+        card.content,
+        envelope.senderId,
+        envelope.chatScope === 'group' && card.mention,
+      );
+      if (content.length > BUTTON_CARD_CONTENT_LIMIT) {
+        return Promise.resolve({
+          error: `button_card final content exceeds ${BUTTON_CARD_CONTENT_LIMIT} characters`,
+        });
+      }
+      return sendButtonCard({
+        to,
+        content,
+        keyboard: card.keyboard,
+        replyToId: envelope.messageId,
+        messageReference: card.quote ? consumeMessageReference() : undefined,
+        account,
+      });
+    },
     sendMedia: (to, source, opts) => sendMedia({
       to,
       source,

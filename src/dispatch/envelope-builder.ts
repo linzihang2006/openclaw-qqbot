@@ -19,6 +19,8 @@ export interface OpenClawInboundMessage {
   senderId: string;
   senderName?: string;
   messageId: string;
+  /** 当前入站消息的引用索引，用于 QQ 原生 message_reference。 */
+  msgIdx?: string;
   content: string;
   history?: Array<{ role: string; content: string; senderId?: string; senderName?: string }>;
   quote?: {
@@ -114,6 +116,7 @@ export function buildEnvelope(
     senderId: msg.senderId,
     senderName: msg.senderName,
     messageId: msg.messageId,
+    msgIdx: msg.msgIdx,
     content,
     history: mapHistory(ctx.state.history as HistoryEntry[] | undefined),
     quote: mapQuote(ctx.state.quote as ResolvedQuote | undefined, account.accountId),

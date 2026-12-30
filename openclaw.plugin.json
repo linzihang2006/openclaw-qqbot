@@ -17,7 +17,21 @@
     "additionalProperties": true,
     "properties": {
       "appId": { "type": "string", "description": "QQ Bot AppID" },
-      "clientSecret": { "type": "string", "description": "QQ Bot AppSecret" }
+      "clientSecret": { "type": "string", "description": "QQ Bot AppSecret" },
+      "autoMention": { "type": "boolean", "description": "Automatically mention the sender in group replies" },
+      "group": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "slashCommandsAsText": {
+            "oneOf": [
+              { "type": "boolean" },
+              { "type": "string", "enum": ["admin-only"] }
+            ],
+            "description": "Group slash command mode: false=on, true=plain text, admin-only=authorized OpenIDs only"
+          }
+        }
+      }
     }
   },
   "channelConfigs": {
@@ -27,7 +41,21 @@
         "additionalProperties": true,
         "properties": {
           "appId": { "type": "string", "description": "QQ Bot AppID" },
-          "clientSecret": { "type": "string", "description": "QQ Bot AppSecret" }
+          "clientSecret": { "type": "string", "description": "QQ Bot AppSecret" },
+          "autoMention": { "type": "boolean", "description": "Automatically mention the sender in group replies" },
+          "group": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "slashCommandsAsText": {
+                "oneOf": [
+                  { "type": "boolean" },
+                  { "type": "string", "enum": ["admin-only"] }
+                ],
+                "description": "Group slash command mode: false=on, true=plain text, admin-only=authorized OpenIDs only"
+              }
+            }
+          }
         }
       },
       "label": "QQ Bot",

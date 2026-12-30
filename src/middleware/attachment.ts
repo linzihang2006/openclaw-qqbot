@@ -124,6 +124,34 @@ function normalizeUrl(url: string | undefined): string {
   return url.startsWith('//') ? `https:${url}` : url;
 }
 
+/**
+ * 附件预下载中间件（在群聊 @ 门禁之前运行）
+ *
+ * 无论消息最终会不会触发回复，先把附件落盘；下载结果按 URL 缓存，
+ * 后续 attachmentProcessor 命中缓存，不重复拉取。
+ * 插入位置：mentionGate 之前、dynamicAccessControl 之后
+ */
+export function attachmentPrefetch() {
+  return async (ctx: MiddlewareContext, next: () => Promise<void>) => {
+    const attachments = ctx.message?.attachments as MessageAttachment[] | undefined;
+
+    if (attachments?.length) {
+      const log = ctx.log;
+      await Promise.all(
+        attachments.map(async (att) => {
+          const url = isVoiceAttachment(att)
+            ? normalizeUrl(att.voice_wav_url) || normalizeUrl(att.url)
+            : normalizeUrl(att.url);
+          if (!url) return;
+          await downloadMediaFile(url, att.filename, log);
+        }),
+      );
+    }
+
+    await next();
+  };
+}
+
 // ── 核心处理逻辑 ──
 
 type Log = { info: (m: string) => void; error: (m: string) => void; debug?: (m: string) => void };
@@ -337,6 +365,28 @@ function cfg2stt(sttCfg: NonNullable<ReturnType<typeof resolveSTTConfig>>): Reco
 
 // ── 文件工具 ──
 
+// 下载结果缓存（URL → 本地路径）：门禁前预下载与后续处理共用，避免重复拉取
+const MEDIA_CACHE_TTL_MS = 10 * 60 * 1000;
+const MEDIA_CACHE_MAX = 200;
+const mediaCache = new Map<string, { path: string; ts: number }>();
+
+function mediaCacheGet(url: string): string | null {
+  const hit = mediaCache.get(url);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > MEDIA_CACHE_TTL_MS) {
+    mediaCache.delete(url);
+    return null;
+  }
+  return hit.path;
+}
+
+function mediaCacheSet(url: string, filePath: string): void {
+  if (mediaCache.size >= MEDIA_CACHE_MAX) {
+    for (const key of Array.from(mediaCache.keys()).slice(0, 50)) mediaCache.delete(key);
+  }
+  mediaCache.set(url, { path: filePath, ts: Date.now() });
+}
+
 async function downloadMediaFile(
   url: string,
   filename?: string,
@@ -348,6 +398,9 @@ async function downloadMediaFile(
     return null;
   }
 
+  const cached = mediaCacheGet(url);
+  if (cached) return cached;
+
   try {
     const result = await downloadRemoteMedia({
       url,
@@ -357,6 +410,7 @@ async function downloadMediaFile(
       timeoutMs: 120_000,
     });
     log?.debug?.(`Downloaded: ${result.path}`);
+    mediaCacheSet(url, result.path);
     return result.path;
   } catch (err) {
     log?.error(`Download failed: ${url.slice(0, 80)} — ${err instanceof Error ? err.message : String(err)}`);
