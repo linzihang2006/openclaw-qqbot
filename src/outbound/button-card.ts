@@ -83,7 +83,7 @@ export function normalizeButtonCardPayload(payload: unknown): ButtonCardPayload 
   return {
     content,
     keyboard: { content: { rows } } as InlineKeyboard,
-    quote: input.quote !== false,
-    mention: input.mention !== false,
+    quote: input.quote === true,
+    mention: input.mention === true,
   };
 }

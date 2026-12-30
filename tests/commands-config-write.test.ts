@@ -372,3 +372,15 @@ test('persistAuthConfig：旧宿主只有 config.writeConfigFile 时直接整体
 
   assert.deepEqual(written, next);
 });
+
+test('bot-group-at：未配置时默认关闭，显式开启后同步配置', async () => {
+  const { runtime, getConfig, getWriteCount } = createRuntime({ channels: { qqbot: {} } });
+  const account = frozenAccount('default', {});
+  const command = botGroupAt(account, () => runtime);
+  assert.match(await runCommand(command, []), /已关闭/);
+  assert.match(await runCommand(command, ['off']), /无需操作/);
+  assert.equal(getWriteCount(), 0);
+  assert.match(await runCommand(command, ['on']), /已开启/);
+  assert.deepEqual((getConfig().channels as ConfigRecord).qqbot, { autoMention: true });
+  assert.equal(account.config.autoMention, true);
+});

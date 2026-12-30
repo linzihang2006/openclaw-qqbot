@@ -12,15 +12,15 @@ export function botGroupAt(account: ResolvedQQBotAccount, getRuntime: () => Plug
     authorized: checkCommandAuth,
     usage: [
       '/bot-group-at on   开启群聊回复自动 @',
-      '/bot-group-at off  关闭自动 @（引用仍会保留）',
+      '/bot-group-at off  关闭自动 @（不影响引用设置）',
       '/bot-group-at      查看当前设置',
       '',
-      '默认开启。关闭后，机器人引用群消息时不会再被适配器自动添加 @。',
+      '默认关闭。开启后，群聊自动回复才会附加发送者 @。',
       '机器人主动输出的 @ 不受此开关影响。',
     ].join('\n'),
     handler: async (ctx) => {
       const arg = (Array.isArray(ctx.command.args) ? ctx.command.args.join(' ') : String(ctx.command.args ?? '')).trim().toLowerCase();
-      const currentOn = readLiveAccountConfig(account, getRuntime).autoMention !== false;
+      const currentOn = readLiveAccountConfig(account, getRuntime).autoMention === true;
 
       if (!arg) {
         return [
@@ -52,7 +52,7 @@ export function botGroupAt(account: ResolvedQQBotAccount, getRuntime: () => Plug
         '',
         wantOn
           ? '适配器会在群聊回复中自动 @ 消息发送者。'
-          : '适配器不再自动 @；引用回复仍会保留。',
+          : '适配器不再自动 @；引用设置不受影响。',
       ].join('\n');
     },
   };

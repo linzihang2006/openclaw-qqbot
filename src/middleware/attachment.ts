@@ -4,7 +4,7 @@
  * 处理入站消息中的语音/图片/视频附件，以及被引用消息的附件：
  * - 语音：下载 → SILK转WAV → STT转文字 → 写入 ctx.state.processedAttachments
  * - 图片：下载到本地（失败时回退 URL）
- * - 被引用消息的附件：取引用事件自带的附件，同样处理后单独写入 ctx.state.quotedAttachments
+ * - 被引用消息的附件：优先读取原消息的本地归档，单独写入 ctx.state.quotedAttachments
  * - 其他：标记为附件描述
  *
  * 插入位置：quoteRef 之后、envelopeFormatter 之前
@@ -20,8 +20,14 @@ import {
 import type { MessageAttachment } from '../types.js';
 import { transcribeAudio, resolveSTTConfig } from '../utils/stt.js';
 import { formatVoiceText, formatDuration, type VoiceTranscript, type TranscriptSource } from '../utils/voice-text.js';
-import { downloadRemoteMedia } from '../adapter/media.js';
 import { getAdapters } from '../adapter/resolve.js';
+import {
+  enqueueMediaArchive,
+  mediaArchiveKey,
+  normalizeMediaUrl,
+  prepareMessageMedia,
+  type PreparedAttachment,
+} from '../features/inbound-media-archive.js';
 
 export { formatVoiceText, formatDuration };
 export type { VoiceTranscript, TranscriptSource };
@@ -41,8 +47,23 @@ export interface ProcessedAttachments {
 }
 
 interface AttachmentMiddlewareOptions {
+  accountId?: string;
   /** 获取 runtime */
   getRuntime: () => any;
+}
+
+interface ReceivedAttachments {
+  key?: string;
+  attachments: MessageAttachment[];
+}
+
+function receivedAttachments(ctx: MiddlewareContext, accountId?: string): ReceivedAttachments {
+  const message = ctx.message;
+  const attachments = message.attachments?.slice() ?? [];
+  return {
+    key: attachments.length ? mediaArchiveKey(accountId, ctx.replyTarget, message.msgIdx || message.messageId) : undefined,
+    attachments,
+  };
 }
 
 /**
@@ -52,32 +73,45 @@ interface AttachmentMiddlewareOptions {
  */
 export function attachmentProcessor(opts: AttachmentMiddlewareOptions) {
   return async (ctx: MiddlewareContext, next: () => Promise<void>) => {
-    const msg = ctx.message;
-    const attachments = msg.attachments as MessageAttachment[] | undefined;
     const quote = ctx.state.quote as ResolvedQuote | undefined;
-    // 与当前消息附件 URL 相同的被引用附件不重复处理
-    const currentUrls = new Set((attachments ?? []).map((a) => normalizeUrl(a.url)));
-    const quoted = resolveQuotedAttachments(quote, currentUrls);
+    const merged = ctx.state.mergedMessages as MiddlewareContext[] | undefined;
+    const current = ctx.state.receivedAttachments as ReceivedAttachments | undefined;
+    const received = merged
+      ? merged.flatMap((message) => (message.state.receivedAttachments as ReceivedAttachments | undefined) ?? [])
+      : [current ?? receivedAttachments(ctx, opts.accountId)].filter((item) => item.attachments.length);
 
-    if (attachments?.length || quoted.length > 0) {
+    if (received.length || quote) {
+      const log = ctx.log;
+      const currentUrls = new Set(received.flatMap((item) => item.attachments.map((a) => normalizeMediaUrl(a.url))));
+      const [currentMedia, quotedMedia] = await Promise.all([
+        Promise.all(received.map((item) =>
+          prepareMessageMedia(item.key, item.attachments, false, log))),
+        quote
+          ? prepareMessageMedia(
+            mediaArchiveKey(opts.accountId, ctx.replyTarget, quote.refKey),
+            resolveQuotedAttachments(quote, currentUrls), true, log,
+          )
+          : [],
+      ]);
+      const currentItems = currentMedia.flat();
+      if (!currentItems.length && !quotedMedia.length) {
+        await next();
+        return;
+      }
+
       const runtime = opts.getRuntime();
       const adapters = getAdapters(runtime);
       const cfg = (adapters.getConfig?.() ?? {}) as Record<string, unknown>;
-      const log = ctx.log;
-      const [current, quotedResult] = await Promise.all([
-        attachments?.length
-          ? processAttachments(attachments, cfg, log)
-          : Promise.resolve(undefined),
-        quoted.length > 0
-          ? processAttachments(quoted, cfg, log)
-          : Promise.resolve(undefined),
+      const [processed, quotedResult] = await Promise.all([
+        processAttachments(currentItems, cfg, log),
+        processAttachments(quotedMedia, cfg, log),
       ]);
 
       // 当前消息附件与被引用消息附件分别存放，互不混入
-      if (current && hasContent(current)) {
-        ctx.state.processedAttachments = current;
+      if (hasContent(processed)) {
+        ctx.state.processedAttachments = processed;
       }
-      if (quotedResult && hasContent(quotedResult)) {
+      if (hasContent(quotedResult)) {
         ctx.state.quotedAttachments = quotedResult;
       }
     }
@@ -101,7 +135,7 @@ export function resolveQuotedAttachments(
 
   const result: MessageAttachment[] = [];
   for (const att of quote.attachments ?? []) {
-    const url = normalizeUrl(att.url);
+    const url = normalizeMediaUrl(att.url);
     if (!url || excludeUrls.has(url)) continue;
     result.push({
       content_type: att.contentType || 'application/octet-stream',
@@ -119,33 +153,15 @@ function hasContent(result: ProcessedAttachments): boolean {
   return !!result.voiceText || result.imageUrls.length > 0 || !!result.otherInfo || result.localMediaPaths.length > 0;
 }
 
-function normalizeUrl(url: string | undefined): string {
-  if (!url) return '';
-  return url.startsWith('//') ? `https:${url}` : url;
-}
-
 /**
- * 附件预下载中间件（在群聊 @ 门禁之前运行）
- *
- * 无论消息最终会不会触发回复，先把附件落盘；下载结果按 URL 缓存，
- * 后续 attachmentProcessor 命中缓存，不重复拉取。
- * 插入位置：mentionGate 之前、dynamicAccessControl 之后
+ * 访问控制放行后，在后台按原消息归档附件。保留原始附件列表，避免旧宿主合并消息时混入其他消息的附件。
  */
-export function attachmentPrefetch() {
+export function archiveIncomingAttachments(accountId: string) {
   return async (ctx: MiddlewareContext, next: () => Promise<void>) => {
-    const attachments = ctx.message?.attachments as MessageAttachment[] | undefined;
-
-    if (attachments?.length) {
-      const log = ctx.log;
-      await Promise.all(
-        attachments.map(async (att) => {
-          const url = isVoiceAttachment(att)
-            ? normalizeUrl(att.voice_wav_url) || normalizeUrl(att.url)
-            : normalizeUrl(att.url);
-          if (!url) return;
-          await downloadMediaFile(url, att.filename, log);
-        }),
-      );
+    if (ctx.message.attachments?.length) {
+      const received = receivedAttachments(ctx, accountId);
+      ctx.state.receivedAttachments = received;
+      if (received.key) enqueueMediaArchive(received.key, received.attachments, ctx.log);
     }
 
     await next();
@@ -157,7 +173,7 @@ export function attachmentPrefetch() {
 type Log = { info: (m: string) => void; error: (m: string) => void; debug?: (m: string) => void };
 
 async function processAttachments(
-  attachments: MessageAttachment[],
+  attachments: PreparedAttachment[],
   cfg: Record<string, unknown>,
   log?: Log,
 ): Promise<ProcessedAttachments> {
@@ -171,28 +187,17 @@ async function processAttachments(
   const localMediaTypes: string[] = [];
   const remoteMediaUrls: string[] = [];
 
-  // 并行下载所有附件
-  const tasks = attachments.map(async (att) => {
-    const isVoice = isVoiceAttachment(att);
-    const isImage = att.content_type?.startsWith('image/');
-    const url = normalizeUrl(att.url);
-
-    if (isImage && url) {
-      const localPath = await downloadMediaFile(url, att.filename, log);
-      return { type: 'image' as const, localPath, url, contentType: att.content_type ?? 'image/png' };
+  const tasks = attachments.map(async (item) => {
+    const { source, localPath } = item;
+    const url = normalizeMediaUrl(source.url);
+    if (isVoiceAttachment(source)) {
+      const transcript = await processVoiceAttachment(item, sttCfg, audioPolicy, log);
+      return { type: 'voice' as const, transcript, contentType: source.content_type };
     }
-
-    if (isVoice) {
-      const transcript = await processVoiceAttachment(att, sttCfg, audioPolicy, log);
-      return { type: 'voice' as const, transcript };
+    if (source.content_type?.startsWith('image/') && (localPath || url)) {
+      return { type: 'image' as const, localPath, url, contentType: source.content_type };
     }
-
-    // other 类型也尝试下载
-    if (url) {
-      const localPath = await downloadMediaFile(url, att.filename, log);
-      return { type: 'other' as const, localPath, url, filename: att.filename ?? att.content_type };
-    }
-    return { type: 'other' as const, localPath: null, url: '', filename: att.filename ?? att.content_type };
+    return { type: 'other' as const, localPath, filename: source.filename ?? source.content_type };
   });
 
   const results = await Promise.all(tasks);
@@ -212,7 +217,8 @@ async function processAttachments(
       transcripts.push(result.transcript);
       if (result.transcript.localPath) {
         localMediaPaths.push(result.transcript.localPath);
-        localMediaTypes.push('audio/wav');
+        localMediaTypes.push(path.extname(result.transcript.localPath).toLowerCase() === '.wav'
+          ? 'audio/wav' : result.contentType || 'application/octet-stream');
       } else if (result.transcript.remoteUrl) {
         remoteMediaUrls.push(result.transcript.remoteUrl);
       }
@@ -241,65 +247,46 @@ async function processAttachments(
 // ── 语音处理 ──
 
 async function processVoiceAttachment(
-  att: MessageAttachment,
+  item: PreparedAttachment,
   sttCfg: ReturnType<typeof resolveSTTConfig>,
   audioPolicy: AudioPolicyResolved,
   log?: Log,
 ): Promise<VoiceTranscript> {
+  const att = item.source;
   const asrReferText = att.asr_refer_text?.trim() || undefined;
   // 远端 URL 兜底：优先 wav_url，其次原始 url
-  const remoteUrl = normalizeUrl(att.voice_wav_url) || normalizeUrl(att.url) || undefined;
+  const remoteUrl = normalizeMediaUrl(att.voice_wav_url) || normalizeMediaUrl(att.url) || undefined;
 
   // STT 未配置：直接走 ASR / fallback
   if (!sttCfg) {
     if (asrReferText) {
       log?.debug?.(`Voice: using asr_refer_text (STT not configured)`);
-      return { text: asrReferText, source: 'asr', asrReferText, remoteUrl };
+      return { text: asrReferText, source: 'asr', asrReferText, remoteUrl, localPath: item.localPath };
     }
     return {
       text: '[Voice message - transcription unavailable]',
       source: 'fallback',
       asrReferText,
       remoteUrl,
+      localPath: item.localPath,
     };
   }
 
-  let localPath: string | undefined;
+  let localPath = item.localPath;
   let duration: number | undefined;
 
   try {
-    const wavUrl = normalizeUrl(att.voice_wav_url);
-    if (wavUrl) {
-      const downloaded = await downloadMediaFile(wavUrl, undefined, log);
-      if (downloaded) {
-        localPath = downloaded;
-        log?.debug?.(`Voice: downloaded WAV from voice_wav_url`);
-      }
-    }
-
-    if (!localPath) {
-      const silkUrl = normalizeUrl(att.url);
-      if (silkUrl) {
-        const silkPath = await downloadMediaFile(silkUrl, att.filename, log);
-        if (silkPath) {
-          const ext = path.extname(silkPath).toLowerCase();
-          if (audioPolicy.sttDirectFormats.includes(ext)) {
-            localPath = silkPath;
-          } else {
-            const wavResult = await convertSilkToWav(silkPath);
-            if (wavResult) {
-              localPath = wavResult.wavPath;
-              duration = wavResult.duration / 1000;
-              log?.debug?.(`Voice: SILK→WAV (${formatDuration(duration)})`);
-            } else {
-              localPath = silkPath;
-            }
-          }
-        }
+    const ext = localPath ? path.extname(localPath).toLowerCase() : '';
+    if (localPath && !item.wav && ext !== '.wav' && !audioPolicy.sttDirectFormats.includes(ext)) {
+      const wavResult = await convertSilkToWav(localPath);
+      if (wavResult) {
+        localPath = wavResult.wavPath;
+        duration = wavResult.duration / 1000;
+        log?.debug?.(`Voice: SILK→WAV (${formatDuration(duration)})`);
       }
     }
   } catch (err) {
-    log?.error(`Voice download/convert failed: ${err instanceof Error ? err.message : String(err)}`);
+    log?.error(`Voice conversion failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   if (localPath) {
@@ -361,59 +348,4 @@ function normalizeFormats(formats: string[]): string[] {
 
 function cfg2stt(sttCfg: NonNullable<ReturnType<typeof resolveSTTConfig>>): Record<string, unknown> {
   return { channels: { qqbot: { stt: sttCfg } } };
-}
-
-// ── 文件工具 ──
-
-// 下载结果缓存（URL → 本地路径）：门禁前预下载与后续处理共用，避免重复拉取
-const MEDIA_CACHE_TTL_MS = 10 * 60 * 1000;
-const MEDIA_CACHE_MAX = 200;
-const mediaCache = new Map<string, { path: string; ts: number }>();
-
-function mediaCacheGet(url: string): string | null {
-  const hit = mediaCache.get(url);
-  if (!hit) return null;
-  if (Date.now() - hit.ts > MEDIA_CACHE_TTL_MS) {
-    mediaCache.delete(url);
-    return null;
-  }
-  return hit.path;
-}
-
-function mediaCacheSet(url: string, filePath: string): void {
-  if (mediaCache.size >= MEDIA_CACHE_MAX) {
-    for (const key of Array.from(mediaCache.keys()).slice(0, 50)) mediaCache.delete(key);
-  }
-  mediaCache.set(url, { path: filePath, ts: Date.now() });
-}
-
-async function downloadMediaFile(
-  url: string,
-  filename?: string,
-  log?: Log,
-): Promise<string | null> {
-  // 仅允许 HTTPS（安全策略）
-  if (!url.startsWith('https://')) {
-    log?.debug?.(`Skipping non-HTTPS URL: ${url.slice(0, 80)}`);
-    return null;
-  }
-
-  const cached = mediaCacheGet(url);
-  if (cached) return cached;
-
-  try {
-    const result = await downloadRemoteMedia({
-      url,
-      subdir: 'qqbot/downloads',
-      originalFilename: filename,
-      maxBytes: 500 * 1024 * 1024,
-      timeoutMs: 120_000,
-    });
-    log?.debug?.(`Downloaded: ${result.path}`);
-    mediaCacheSet(url, result.path);
-    return result.path;
-  } catch (err) {
-    log?.error(`Download failed: ${url.slice(0, 80)} — ${err instanceof Error ? err.message : String(err)}`);
-    return null;
-  }
 }

@@ -10,10 +10,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { beforeEach, it as test, vi } from 'vitest';
 
-const { dispatchReply, inboundRun, mediaSend } = vi.hoisted(() => ({
+const { dispatchReply, inboundRun, mediaSend, textSend, cardSend } = vi.hoisted(() => ({
   dispatchReply: vi.fn(async (_params: any) => ({ status: 'ok' })),
   inboundRun: vi.fn(),
   mediaSend: vi.fn(async (_params: unknown) => ({ messageId: 'media' })),
+  textSend: vi.fn(async (_params: { text: string; messageReference?: string; replyToId?: string }) => ({ messageId: 'text' })),
+  cardSend: vi.fn(async (_params: { content: string; messageReference?: string; replyToId?: string }) => ({ messageId: 'card' })),
 }));
 
 vi.mock('../src/outbound/media-send.js', () => ({ sendMedia: mediaSend }));
@@ -22,7 +24,8 @@ let adapters: Record<string, unknown>;
 
 vi.mock('../src/adapter/resolve.js', () => ({ getAdapters: () => adapters }));
 vi.mock('../src/outbound/outbound-service.js', () => ({
-  sendText: vi.fn(async () => ({})),
+  sendText: textSend,
+  sendButtonCard: cardSend,
   getGateway: () => undefined,
 }));
 vi.mock('../src/features/history-store.js', () => ({ clearGroupHistory: vi.fn() }));
@@ -63,6 +66,8 @@ beforeEach(() => {
   dispatchReply.mockClear();
   inboundRun.mockClear();
   mediaSend.mockClear();
+  textSend.mockClear();
+  cardSend.mockClear();
 });
 
 console.log('\n=== dispatchReplyFromConfig ===');
@@ -114,4 +119,61 @@ await test('a voice reply reaches media sending with its voice type', async () =
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+async function deliverGroupMessages(config: Record<string, unknown>, texts: string[]) {
+  const msg = {
+    messageId: 'incoming-id',
+    msgIdx: 'incoming-reference',
+    content: 'hello',
+    senderId: 'u1',
+    timestamp: '2026-12-15T10:00:00+08:00',
+    replyTarget: { scope: 'group', targetId: 'g1' },
+  } as never;
+  const ctx = { state: {}, message: msg, signal: undefined } as never;
+  const account = { accountId: 'acc', markdownSupport: true,
+    config: { deliverDebounce: { enabled: false }, ...config } } as never;
+  setAdapters({ inboundRun: null });
+  dispatchReply.mockImplementationOnce(async (params: any) => {
+    for (const text of texts) await params.dispatcherOptions.deliver({ text }, { kind: 'block' });
+    return { status: 'ok' };
+  });
+  await dispatchToOpenClaw(ctx, msg, account, {} as never);
+}
+
+function makeCard(options: { quote?: boolean; mention?: boolean } = {}): string {
+  return 'QQBOT_PAYLOAD:' + JSON.stringify({
+    type: 'button_card', content: 'Choose one', buttons: [[{ label: 'OK', command: '/ok' }]], ...options,
+  });
+}
+
+await test('group replies do not auto quote or mention by default; passive reply id is preserved', async () => {
+  await deliverGroupMessages({}, ['first', 'second']);
+  assert.deepEqual(textSend.mock.calls.map(([p]) => [p.text, p.messageReference, p.replyToId]), [
+    ['first', undefined, 'incoming-id'], ['second', undefined, 'incoming-id'],
+  ]);
+});
+
+await test('auto quote and mention can each be explicitly enabled for the first reply', async () => {
+  await deliverGroupMessages({ autoQuote: true, autoMention: true }, ['first', 'second']);
+  assert.deepEqual(textSend.mock.calls.map(([p]) => [p.text, p.messageReference]), [
+    ['<qqbot-at-user id="u1" />\n\nfirst', 'incoming-reference'], ['second', undefined],
+  ]);
+});
+
+await test('button card defaults to no mention and no quote even with account automation enabled', async () => {
+  await deliverGroupMessages({ autoQuote: true, autoMention: true }, [makeCard()]);
+  assert.equal(cardSend.mock.calls.length, 1);
+  const card = cardSend.mock.calls[0]![0];
+  assert.equal(card.content, 'Choose one');
+  assert.equal(card.messageReference, undefined);
+  assert.equal(card.replyToId, 'incoming-id');
+});
+
+await test('explicit card options still work with account defaults off and an earlier plain reply', async () => {
+  await deliverGroupMessages({}, ['first', makeCard({ quote: true, mention: true })]);
+  assert.equal(cardSend.mock.calls.length, 1);
+  const card = cardSend.mock.calls[0]![0];
+  assert.equal(card.content, '<qqbot-at-user id="u1" />\n\nChoose one');
+  assert.equal(card.messageReference, 'incoming-reference');
 });

@@ -89,7 +89,7 @@ export async function dispatchToOpenClaw(
     hasAutoMentioned = true;
     return envelope.chatScope === 'group'
       && account.markdownSupport
-      && account.config.autoMention !== false;
+      && account.config.autoMention === true;
   };
   const prepareAutomaticReply = (text: string): string =>
     prepareGroupReplyText(text, envelope.senderId, shouldAutoMention());
@@ -98,7 +98,7 @@ export async function dispatchToOpenClaw(
     text: prepareAutomaticReply(text),
     accountId: account.accountId,
     replyToId: envelope.messageId,
-    messageReference: consumeMessageReference(),
+    messageReference: account.config.autoQuote === true ? consumeMessageReference() : undefined,
     account,
   });
 

@@ -39,6 +39,19 @@ await test('text delivery reports visibleReplySent=false when the send fails', a
   assert.deepEqual(await deliverReply({ text: 'hello' }, undefined, ctx), { visibleReplySent: false });
 });
 
+await test('literal placeholders and punctuation are sent as ordinary text', async () => {
+  const sent: string[] = [];
+  const ctx = createContext({ sendText: async (_to, text): Promise<SendResult> => {
+    sent.push(text);
+    return { messageId: 'm1' };
+  } });
+  const messages = ['[no output]', '(no output)', '[assistant reasoning omitted]', '...'];
+  for (const text of messages) {
+    assert.deepEqual(await deliverReply({ text }, undefined, ctx), { visibleReplySent: true });
+  }
+  assert.deepEqual(sent, messages);
+});
+
 await test('an empty payload reports nothing to send', async () => {
   assert.equal(await deliverReply({ text: '  ' }, undefined, createContext()), undefined);
 });

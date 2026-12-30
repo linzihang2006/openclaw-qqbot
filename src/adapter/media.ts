@@ -9,6 +9,7 @@ import * as dns from 'node:dns';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as crypto from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
 import { getQQBotMediaDir } from '../utils/platform.js';
 
 const req = createRequire(__filename);
@@ -88,16 +89,14 @@ async function downloadViaFetch(opts: {
   await assertSafeHostname(parsed.hostname);
 
   const dir = getQQBotMediaDir(opts.subdir ?? 'downloads');
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
   const resp = await fetch(opts.url, {
     signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
   });
   if (!resp.ok) throw new Error(`Download HTTP ${resp.status}`);
+  if (!resp.body) throw new Error('Download response has no body');
 
   const maxBytes = opts.maxBytes ?? 500 * 1024 * 1024;
-  const buf = Buffer.from(await resp.arrayBuffer());
-  if (buf.length > maxBytes) throw new Error(`Download exceeds ${(maxBytes / 1024 / 1024).toFixed(0)}MB`);
 
   const ext = opts.originalFilename
     ? path.extname(opts.originalFilename) || '.bin'
@@ -107,6 +106,32 @@ async function downloadViaFetch(opts: {
     : 'download';
   const rand = crypto.randomBytes(4).toString('hex');
   const filePath = path.join(dir, `${name}_${Date.now()}_${rand}${ext}`);
-  fs.writeFileSync(filePath, buf);
+  const file = await fs.promises.open(filePath, 'wx');
+  try {
+    await pipeline(readDownloadChunks(resp.body, maxBytes), file.createWriteStream());
+  } catch (error) {
+    await file.close().catch(() => {});
+    await fs.promises.unlink(filePath).catch(() => {});
+    throw error;
+  }
   return { path: filePath };
+}
+
+async function* readDownloadChunks(body: ReadableStream<Uint8Array>, maxBytes: number): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader();
+  let receivedBytes = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      receivedBytes += chunk.value.byteLength;
+      if (receivedBytes > maxBytes) {
+        throw new Error(`Download exceeds ${(maxBytes / 1024 / 1024).toFixed(0)}MB`);
+      }
+      yield chunk.value;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }

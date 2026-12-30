@@ -21,7 +21,7 @@ import {
 } from '@tencent-connect/qqbot-nodejs';
 import type { ResolvedQQBotAccount } from '../types.js';
 import { buildCommandList } from '../commands/index.js';
-import { attachmentPrefetch, attachmentProcessor } from '../middleware/attachment.js';
+import { archiveIncomingAttachments, attachmentProcessor } from '../middleware/attachment.js';
 import { assembleBody } from '../dispatch/body-assembler.js';
 import { getPersistedRefIndexStore } from '../features/ref-index-store.js';
 import { createPolicyInjector } from '../middleware/policy-injector.js';
@@ -126,9 +126,8 @@ export function setupMiddlewares(bot: QQBot, account: ResolvedQQBotAccount, opts
     getRuntime: opts.getRuntime,
   }));
 
-  // 5.5 附件预下载 — 放在群聊门禁之前：没被 @ 的消息也先把图片/文件/语音落盘
-  //     （下载结果按 URL 缓存，后面 attachmentProcessor 直接命中，不重复拉取）
-  bot.use(attachmentPrefetch());
+  // 5.5 按消息引用索引后台归档附件，未 @ 机器人的媒体也可以在后续引用时读取。
+  bot.use(archiveIncomingAttachments(account.accountId));
 
   // 6. 群聊 @bot 门控（从 ctx.state.policy.group 读取动态配置）
   bot.use(mentionGate());
@@ -181,7 +180,7 @@ export function setupMiddlewares(bot: QQBot, account: ResolvedQQBotAccount, opts
   }));
 
   // 13. 附件处理（语音 STT 转录 + 图片/文件下载，含被引用消息的附件）
-  bot.use(attachmentProcessor({ getRuntime: opts.getRuntime }));
+  bot.use(attachmentProcessor({ accountId: account.accountId, getRuntime: opts.getRuntime }));
 
   // 15. 上下文组装（构建框架规约的 body）
   bot.use(envelopeFormatter({

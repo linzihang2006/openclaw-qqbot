@@ -23,29 +23,6 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { parseButtonCardPayload, type ButtonCardPayload } from './button-card.js';
 
-// ── 内部占位符过滤 ──
-// 框架 replay 层会把「纯 reasoning 收尾」的轮次替换成内部占位符字面量，
-// 再连同 autoMention 前缀灌进出站 payload。这类文本绝不该出现在群里。
-const INTERNAL_PLACEHOLDER_PATTERNS: RegExp[] = [
-  /\[\s*assistant reasoning omitted\s*\]/gi,
-  /\[\s*no output\s*\]/gi,
-  /\(no output\)/gi,
-];
-
-/**
- * 判断出站文本是否只由内部占位符（含 @ 前缀、空白、Markdown 标点）构成。
- * 真实回复即使碰巧提到方括号内容也不会被判为空，因为剥离后仍有可见正文。
- */
-export function isInternalPlaceholder(text: string): boolean {
-  let s = text;
-  for (const p of INTERNAL_PLACEHOLDER_PATTERNS) s = s.replace(p, '');
-  // 去掉 @ 成员/@ 全体标签、引用块、空白与孤立标点
-  s = s.replace(/<qqbot-at-[a-z-]+\b[^>]*\/?>(?:\s*<\/?\w+[^>]*>)?/gi, '');
-  s = s.replace(/<[^>]{0,120}>/g, '');
-  s = s.replace(/[\s\u3000.,;:!?、。，；：！？~\-—*_>#"'`|]+/g, '');
-  return s.length === 0;
-}
-
 // ── 类型 ──
 
 export interface DeliverPayload {
@@ -137,14 +114,6 @@ export async function deliverReply(
 ): Promise<DeliverOutcome | void> {
   const rawText = payload.text?.trim() ?? '';
 
-  // ── Layer 0: 内部占位符拦截（无媒体的纯文本轮才检查）──
-  const mediaPresent = resolveMediaUrls(payload).length > 0;
-  if (!mediaPresent && rawText && isInternalPlaceholder(rawText)) {
-    ctx.log?.warn(
-      `[placeholder-guard] suppressed outbound reply: ${JSON.stringify(rawText.slice(0, 160))}`,
-    );
-    return;
-  }
   try {
     const card = parseButtonCardPayload(rawText);
     if (card) {

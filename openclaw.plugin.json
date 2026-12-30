@@ -18,7 +18,8 @@
     "properties": {
       "appId": { "type": "string", "description": "QQ Bot AppID" },
       "clientSecret": { "type": "string", "description": "QQ Bot AppSecret" },
-      "autoMention": { "type": "boolean", "description": "Automatically mention the sender in group replies" },
+      "autoMention": { "type": "boolean", "default": false, "description": "Automatically mention the sender in group replies (off by default)" },
+      "autoQuote": { "type": "boolean", "default": false, "description": "Automatically quote the incoming message in replies (off by default)" },
       "group": {
         "type": "object",
         "additionalProperties": true,
@@ -42,7 +43,8 @@
         "properties": {
           "appId": { "type": "string", "description": "QQ Bot AppID" },
           "clientSecret": { "type": "string", "description": "QQ Bot AppSecret" },
-          "autoMention": { "type": "boolean", "description": "Automatically mention the sender in group replies" },
+          "autoMention": { "type": "boolean", "default": false, "description": "Automatically mention the sender in group replies (off by default)" },
+          "autoQuote": { "type": "boolean", "default": false, "description": "Automatically quote the incoming message in replies (off by default)" },
           "group": {
             "type": "object",
             "additionalProperties": true,

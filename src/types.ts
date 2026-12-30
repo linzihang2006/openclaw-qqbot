@@ -115,8 +115,10 @@ export interface QQBotAccountConfig {
   systemPrompt?: string;
   /** 是否支持 markdown 消息（默认 true，设为 false 可禁用） */
   markdownSupport?: boolean;
-  /** 群聊自动回复是否自动 @ 消息发送者（默认 true） */
+  /** 群聊自动回复是否自动 @ 消息发送者（默认 false） */
   autoMention?: boolean;
+  /** 自动回复是否附加 QQ 原生引用框（默认 false） */
+  autoQuote?: boolean;
   /**
    * @deprecated 请使用 audioFormatPolicy.uploadDirectFormats
    * 可直接上传的音频格式（不转换为 SILK），向后兼容
