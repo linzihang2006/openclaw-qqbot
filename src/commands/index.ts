@@ -18,6 +18,7 @@ import { botLogs } from './bot-logs.js';
 import { botApprove } from './bot-approve.js';
 import { botGroupAlways } from './bot-group-always.js';
 import { botGroupAt } from './bot-group-at.js';
+import { botQuote } from './bot-quote.js';
 import { botGroupCommands } from './bot-group-commands.js';
 import { botPairing } from './bot-pairing.js';
 
@@ -45,6 +46,7 @@ export function buildCommandList(account: ResolvedQQBotAccount, opts: CommandBui
     botApprove(account, opts.getRuntime),
     botGroupAlways(account, opts.getRuntime),
     botGroupAt(account, opts.getRuntime),
+    botQuote(account, opts.getRuntime),
     botGroupCommands(account, opts.getRuntime),
     botPairing(),
   );

@@ -11,6 +11,8 @@ import { _resetAdaptersCache, getAdapters, persistAuthConfig } from '../src/adap
 import { botStreaming } from '../src/commands/bot-streaming.js';
 import { botGroupAlways } from '../src/commands/bot-group-always.js';
 import { botGroupAt } from '../src/commands/bot-group-at.js';
+import { botQuote } from '../src/commands/bot-quote.js';
+import { buildCommandList } from '../src/commands/index.js';
 import { botGroupCommands } from '../src/commands/bot-group-commands.js';
 import { botApprove } from '../src/commands/bot-approve.js';
 import { handleConfigUpdate } from '../src/gateway/event-handlers.js';
@@ -102,6 +104,61 @@ test('bot-group-at：读取宿主最新设置，写入后替换只读账户快�
   assert.match(await runCommand(command, ['off']), /群聊自动 @ 已关闭/);
   assert.deepEqual((getConfig().channels as ConfigRecord).qqbot, { autoMention: false });
   assert.equal(account.config.autoMention, false);
+});
+
+test('bot-quote：查询实时状态，开关只更新当前账号的自动引用', async () => {
+  const { runtime, getConfig, getWriteCount } = createRuntime({
+    channels: { qqbot: { autoQuote: true, autoMention: true, accounts: { Work: { autoQuote: false, autoMention: false } } } },
+  });
+  const account = frozenAccount('work', { autoQuote: true, autoMention: false });
+  const command = botQuote(account, () => runtime);
+
+  assert.match(await runCommand(command, []), /已关闭/);
+  assert.equal(getWriteCount(), 0);
+  assert.match(await runCommand(command, ['on']), /自动引用已开启/);
+  assert.equal(account.config.autoQuote, true);
+  assert.match(await runCommand(command, ['ON']), /无需操作/);
+  assert.match(await runCommand(command, ['on', 'off']), /参数错误/);
+  assert.equal(getWriteCount(), 1);
+  assert.match(await runCommand(command, ['off']), /自动引用已关闭/);
+  assert.equal(account.config.autoQuote, false);
+  assert.equal(getWriteCount(), 2);
+  assert.deepEqual((getConfig().channels as ConfigRecord).qqbot, {
+    autoQuote: true, autoMention: true, accounts: { Work: { autoQuote: false, autoMention: false } },
+  });
+});
+
+test('bot-quote：尊重 configWrites=false，且未配置时默认关闭', async () => {
+  const { runtime, getConfig, getWriteCount } = createRuntime({ channels: { qqbot: { configWrites: false } } });
+  const account = frozenAccount('default', {});
+  const command = botQuote(account, () => runtime);
+
+  assert.match(await runCommand(command, []), /已关闭/);
+  assert.match(await runCommand(command, ['on']), /configWrites = false/);
+  assert.equal(getWriteCount(), 0);
+  assert.equal(account.config.autoQuote, undefined);
+  assert.deepEqual((getConfig().channels as ConfigRecord).qqbot, { configWrites: false });
+});
+
+test('bot-quote：命令已注册，仅授权私聊可用并出现在帮助中', async () => {
+  const { runtime } = createRuntime({});
+  const account = frozenAccount('default');
+  const commands = buildCommandList(account, { getRuntime: () => runtime });
+  const command = commands.find((item) => item.name === 'bot-quote');
+  const help = commands.find((item) => item.name === 'bot-help');
+  assert.ok(command?.authorized);
+  assert.ok(help);
+  assert.equal(command.scope, 'c2c');
+
+  const ctx = (kind: 'c2c' | 'group', senderId: string) => ({
+    state: { policy: { c2cMode: 'open', groupMode: 'open', allowFrom: ['owner'] } },
+    message: { kind, senderId },
+  }) as never;
+  assert.equal(command.authorized(ctx('c2c', 'owner')), true);
+  assert.notEqual(command.authorized(ctx('c2c', 'other')), true);
+  assert.match(String(await help.handler(ctx('c2c', 'owner'))), /\/bot-quote/);
+  assert.doesNotMatch(String(await help.handler(ctx('c2c', 'other'))), /\/bot-quote/);
+  assert.doesNotMatch(String(await help.handler(ctx('group', 'owner'))), /\/bot-quote/);
 });
 
 test('bot-group-commands：按宿主状态更新模式并保留其他群配置', async () => {

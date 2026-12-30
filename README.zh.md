@@ -288,6 +288,10 @@ OpenClaw 2026.5.30 及以上会写入 `tools.exec.mode`（`on` → `ask`，`off`
 
 > ⚠️ 此指令修改账户级 `defaultRequireMention`，优先级低于具体群的 `groups.{groupId}.requireMention` 配置。
 
+#### `/bot-quote` — 自动引用开关
+
+仅限授权管理员在 QQ 私聊中使用。`/bot-quote` 查看当前账号的状态，`/bot-quote on` 开启，`/bot-quote off` 关闭。自动引用默认关闭，与群聊自动 @ 独立；修改遵守账号的 `configWrites` 设置。
+
 #### `/bot-streaming` — 流式消息开关
 
 > **你**：`/bot-streaming`

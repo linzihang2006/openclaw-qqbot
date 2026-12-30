@@ -8,7 +8,7 @@ const PLUGIN_VERSION = getPackageVersion();
 const GROUP_EXCLUDED = new Set([
   'bot-upgrade', 'bot-clear-storage', 'bot-logs',
   'bot-approve', 'bot-group-always', 'bot-group-allways', 'bot-group-at',
-  'bot-group-commands', 'bot-streaming', 'bot-me',
+  'bot-group-commands', 'bot-streaming', 'bot-me', 'bot-quote',
 ]);
 
 /** /bot-help — 查看所有指令以及用途 */
